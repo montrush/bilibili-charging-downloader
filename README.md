@@ -4,6 +4,8 @@
 
 **免代理国内友好**：应用内一键自动更新（jsDelivr 检查版本 + GitHub 加速镜像下载，全程免代理），安装包见 [GitHub Releases](https://github.com/montrush/bilibili-charging-downloader/releases/latest)。
 
+> **本次新增**：仅下载充电专属视频、跳过已下载（去重）、文件名时间在前；跳过与失败分开显示（绿色「已跳过 N」，只有真失败才红）；下载失败自动重试一次，失败原因带 BBDown 日志。详见 [docs/download-filters-and-dedupe.md](docs/download-filters-and-dedupe.md)。
+
 > 解决 [BBDown](https://github.com/nilaoda/BBDown) 1.6.3 登录失效问题：B站改版后 `BBDown login` 假成功（SESSDATA 永远为空），本工具直接调用B站扫码登录 API，从 `Set-Cookie` 响应头提取 cookie，再用 BBDown 下载充电视频完整版。
 
 > 🇨🇳 国内镜像：[Gitee 仓库](https://gitee.com/houplus/bilibili-charging-downloader)（与 GitHub 自动同步）
@@ -20,7 +22,9 @@
 - ✅ **高颜值Web前端**：7套皮肤（晨曦/蜜桃/常盘台/暮色/熔岩/电磁炮/曜蓝），玻璃拟态，手机端自适应
 - ✅ **目录设置**：可视化目录浏览器，按 `UP主/合集名` 自动建子目录（qBittorrent风格）
 - ✅ **实时进度**：状态窗口显示封面/UP主/统计数据/下载进度
-- ✅ **文件名带发布日期**：`视频标题_2026-07-29_20-16-56.mp4`
+- ✅ **仅下载充电专属视频**：勾上「仅下载充电专属视频」，普通投稿自动跳过（列表里每条带「充电专属」标记；空间投稿列表自带该标记，0 额外请求）
+- ✅ **自动去重**：勾上「跳过已下载」后下载前先看目标文件夹，已有同一个视频就跳过，不重复占硬盘
+- ✅ **文件名时间在前**：`2026-07-29_20-16-56_视频标题.mp4`，资源管理器按名称排序就是发布顺序
 - ✅ **端口自选**：启动时可改 Web 端口（默认 8000，被占用自动提醒），零命令行基础也能用
 
 ![解析合集](docs/screenshots/pc_parsed.png)

@@ -19,9 +19,11 @@ from server import task_manager as tm
 
 GATES = {}   # aid -> threading.Event: 不set则下载阻塞(模拟下载中)
 FAIL_AIDS = set()
+CALLS = []   # 实际调用下载的aid顺序(验证"跳过"的没有真下载)
 
 
-def fake_download(aid, path, cookie=None, on_proc=None):
+def fake_download(aid, path, cookie=None, on_proc=None, should_abort=None, attempts=None):
+    CALLS.append(aid)
     killed = {'v': False}
 
     class FakeProc:
@@ -258,6 +260,66 @@ def t8():
     wait_for(lambda: status_of(r1['task_id']) == 'done', desc='A完成')
 
 check('8.调大并行数立即补位', t8)
+
+
+# ---------- 9. 去重: 目录里已有同一个视频 -> 跳过, 不发下载 ----------
+def t9():
+    d1 = tempfile.mkdtemp()
+    # 用户文件夹里已有(日期在前的新命名)
+    with open(os.path.join(d1, '2026-07-29_20-16-56_示例视频第一卷.mp4'), 'wb') as fp:
+        fp.write(b'x' * 2048)
+    CALLS.clear()
+    r1 = tm.start_download(['d1'], d1, title='去重测试', skip_existing=True,
+                           meta={'d1': {'title': '示例视频第一卷', 'date': '2026-07-29'}})
+    wait_for(lambda: status_of(r1['task_id']) == 'done', desc='去重后完成')
+    p = tm.get_progress(r1['task_id'])
+    assert p['skipped'] == 1, p
+    assert p['success'] == 0 and p['done'] == 1, p
+    assert CALLS == [], f'应完全跳过, 实际下载了 {CALLS}'
+    assert not os.path.exists(os.path.join(d1, '.bili_dl_task.json')), '无失败时应清理目录状态'
+    # 再点一次(比如加了同一批视频): 仍然跳过, 不重复下
+    r2 = tm.start_download(['d1'], d1, title='去重测试', skip_existing=True,
+                           meta={'d1': {'title': '示例视频第一卷', 'date': '2026-07-29'}})
+    wait_for(lambda: status_of(r2['task_id']) == 'done', desc='第二次也跳过')
+    assert tm.get_progress(r2['task_id'])['skipped'] == 1
+    assert CALLS == []
+
+
+check('9.目录已有同一视频则跳过(去重)', t9)
+
+
+# ---------- 10. 仅充电视频: 非充电跳过, 充电照下 ----------
+def t10():
+    d1 = tempfile.mkdtemp()
+    CALLS.clear()
+    r1 = tm.start_download(['k1', 'k2'], d1, title='仅充电', only_charging=True, skip_existing=True,
+                           meta={'k1': {'title': '普通视频', 'date': '2026-01-01', 'is_charging': False},
+                                 'k2': {'title': '充电视频', 'date': '2026-01-02', 'is_charging': True}})
+    wait_for(lambda: status_of(r1['task_id']) == 'done', desc='仅充电任务完成')
+    p = tm.get_progress(r1['task_id'])
+    assert p['skipped'] == 1 and p['success'] == 1, p
+    assert CALLS == ['k2'], f'只应下载充电视频, 实际 {CALLS}'
+    assert p['skip_details'][0]['reason'] == 'not_charging', p['skip_details']
+
+
+check('10.仅充电视频: 普通视频被跳过', t10)
+
+
+# ---------- 11. 同目录但选项不同 -> 不合并任务 ----------
+def t11():
+    d1 = tempfile.mkdtemp()
+    GATES['m1'] = threading.Event()
+    r1 = tm.start_download(['m1'], d1, title='A', skip_existing=True)
+    r2 = tm.start_download(['m1'], d1, title='A', skip_existing=False)
+    assert r2['task_id'] != r1['task_id'], '选项不同不该合并'
+    r3 = tm.start_download(['m1'], d1, title='A', skip_existing=True)
+    assert r3['task_id'] == r1['task_id'], '选项相同应合并'
+    GATES['m1'].set()
+    wait_for(lambda: status_of(r1['task_id']) == 'done', desc='A完成')
+    wait_for(lambda: status_of(r2['task_id']) == 'done', desc='B完成')
+
+
+check('11.同目录不同选项不合并任务', t11)
 
 
 print('\n========== 汇总 ==========')

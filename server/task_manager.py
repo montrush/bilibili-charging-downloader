@@ -17,7 +17,7 @@ import threading
 import time
 import uuid
 
-from .services import bili_auth, bili_dl
+from .services import bili_auth, bili_dl, dedupe
 
 PROJ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_DIR = os.environ.get('BILI_CONFIG_DIR', PROJ)
@@ -70,6 +70,8 @@ def _write_dir_state(task):
             'aids': task['aids'],
             'done': task['done'],
             'failed': task['failed'],
+            # ⭐跳过项(已下载/非充电视频)也落盘, 续传时不再重复判断/重复下载
+            'skipped': task.get('skipped', []),
         })
     except Exception:
         pass
@@ -107,16 +109,22 @@ def list_tasks():
 
 def _public(t):
     failed_n = len(t['failed'])
+    skipped = t.get('skipped') or []
     return {
         'task_id': t['task_id'],
         'title': t.get('title', ''),
         'path': t['path'],
         'status': t['status'],
         'total': len(t['aids']),
-        'done': len(t['done']) + failed_n,
+        # 跳过也算"处理完", 否则进度条永远到不了100%
+        'done': len(t['done']) + failed_n + len(skipped),
         'success': len(t['done']),
+        'skipped': len(skipped),
+        'skip_details': skipped,
         'failed': t['failed'],
         'current': t.get('current', ''),
+        'only_charging': bool(t.get('only_charging')),
+        'skip_existing': bool(t.get('skip_existing')),
         'created_at': t.get('created_at', 0),
         'updated_at': t.get('updated_at', 0),
     }
@@ -158,13 +166,27 @@ def _maybe_schedule():
 
 # ---------- 任务操作 ----------
 
-def start_download(aids, download_dir, title=''):
-    """启动任务. 同目录有未完成任务 -> 合并续传; 否则新建并排队."""
+def start_download(aids, download_dir, title='', only_charging=False, skip_existing=True, meta=None):
+    """启动任务. 同目录同选项的未完成任务 -> 合并续传; 否则新建并排队.
+
+    新增:
+    - meta: {aid: {'title','date','is_charging'}} 前端解析结果的元数据,
+      去重(比对文件名)与充电筛选(免二次请求)都要用
+    - only_charging: 只下载充电专属视频(非充电的直接跳过并记入 skipped)
+    - skip_existing: 去重, 目录里已有同一个视频就跳过
+    ⚠️ 同目录但选项不同 -> 另建任务, 不合并(否则"仅充电"会把用户手动加的非充电视频也吞掉)
+    """
+    meta = {str(k): dict(v or {}) for k, v in (meta or {}).items() if v}
+    only_charging = bool(only_charging)
+    skip_existing = bool(skip_existing)
     with _lock:
         for t in _registry['tasks']:
-            if t['path'] == download_dir and t['status'] in ('running', 'queued', 'paused'):
+            if (t['path'] == download_dir and t['status'] in ('running', 'queued', 'paused')
+                    and bool(t.get('only_charging')) == only_charging
+                    and bool(t.get('skip_existing', False)) == skip_existing):
                 known = set(t['aids'])
                 t['aids'] += [a for a in aids if a not in known]
+                t.setdefault('meta', {}).update(meta)
                 t['updated_at'] = time.time()
                 _save_registry()
                 _write_dir_state(t)
@@ -186,6 +208,10 @@ def start_download(aids, download_dir, title=''):
             'aids': list(aids),
             'done': [a for a in done_prev],
             'failed': failed_prev,
+            'skipped': [],
+            'only_charging': only_charging,
+            'skip_existing': skip_existing,
+            'meta': meta,
             'status': 'queued',
             'current': '',
             'created_at': time.time(),
@@ -266,6 +292,11 @@ def init_on_startup():
         _registry = _load_json(REGISTRY_FILE, {'tasks': []})
         _settings = {**_settings, **_load_json(SETTINGS_FILE, {})}
         for t in _registry['tasks']:
+            # 老版本注册表没有的字段补默认值(老任务保持原行为: 不去重/不筛充电)
+            t.setdefault('skipped', [])
+            t.setdefault('meta', {})
+            t.setdefault('only_charging', False)
+            t.setdefault('skip_existing', False)
             if t['status'] in ('running', 'queued'):
                 t['status'] = 'paused'
                 t['current'] = ''
@@ -281,6 +312,49 @@ def init_on_startup():
 
 
 # ---------- worker ----------
+
+def _mark_skipped(task_id, aid, reason, filename=''):
+    """记一条跳过: reason = exists(目录里已有) | not_charging(不是充电专属).
+
+    跳过不算失败, 但也不再重复判断(续传时直接跳过), 进度上计入"已处理".
+    """
+    with _lock:
+        t = _find(task_id)
+        if not t:
+            return
+        lst = t.setdefault('skipped', [])
+        if aid not in {s['aid'] for s in lst}:
+            lst.append({'aid': aid, 'reason': reason, 'file': filename})
+        t['current'] = ''
+        t['updated_at'] = time.time()
+        _save_registry()
+        _write_dir_state(t)
+
+
+def _already_downloaded(task_id, aid, path, meta):
+    """去重判断: 目录里是否已有同一个视频. 返回命中文件名或 None."""
+    hit = dedupe.find_existing(path, aid=aid,
+                               title=meta.get('title', ''), date=meta.get('date', ''))
+    if not hit:
+        return None
+    _mark_skipped(task_id, aid, 'exists', hit)
+    return hit
+
+
+def _is_not_charging(task_id, aid, meta, cookie):
+    """仅充电模式判断. True=确认不是充电视频(应跳过); None/False=放行.
+
+    meta 里有结论(前端空间列表自带 is_charging_arc)就不再发请求;
+    合集页没有该字段 -> 才回源查一次视频详情.
+    """
+    flag = meta.get('is_charging')
+    if flag is None:
+        flag = bili_dl.fetch_charging_flags([aid], cookie).get(aid)
+    if flag is False:
+        _mark_skipped(task_id, aid, 'not_charging')
+        return True
+    return False
+
 
 def _worker(task_id):
     cookie = bili_auth.get_cookie_str()
@@ -300,7 +374,9 @@ def _worker(task_id):
                     return
                 done_set = set(t['done'])
                 failed_set = {f['aid'] for f in t['failed']}
-                pending = [a for a in t['aids'] if a not in done_set and a not in failed_set]
+                skipped_set = {s['aid'] for s in (t.get('skipped') or [])}
+                pending = [a for a in t['aids']
+                           if a not in done_set and a not in failed_set and a not in skipped_set]
                 if not pending:
                     t['status'] = 'done'
                     t['current'] = ''
@@ -314,9 +390,25 @@ def _worker(task_id):
                 aid = pending[0]
                 t['current'] = aid
                 path = t['path']
+                meta = dict((t.get('meta') or {}).get(aid) or {})
+                only_charging = bool(t.get('only_charging'))
+                skip_existing = bool(t.get('skip_existing'))
+
+            # ---- 下载前两道闸: 充电筛选 / 目录去重 (放在锁外, 可能发HTTP请求) ----
+            if only_charging and _is_not_charging(task_id, aid, meta, cookie):
+                continue
+            before = set()
+            if skip_existing:
+                try:
+                    before = {n for n in os.listdir(path) if dedupe.is_video_file(n)}
+                except OSError:
+                    before = set()
+                if _already_downloaded(task_id, aid, path, meta):
+                    continue
 
             ok, err = bili_dl.download_one(aid, path, cookie,
-                                           on_proc=lambda p: _set_proc(task_id, p))
+                                           on_proc=lambda p: _set_proc(task_id, p),
+                                           should_abort=lambda: _should_abort(task_id))
             with _lock:
                 t = _find(task_id)
                 if not t:
@@ -344,10 +436,25 @@ def _worker(task_id):
                 t['updated_at'] = time.time()
                 _save_registry()
                 _write_dir_state(t)
+
+            # 下载成功: 学习BBDown真实落盘文件名写进去重清单 (锁外做磁盘IO)
+            if ok and skip_existing:
+                try:
+                    dedupe.record_download(path, aid, title=meta.get('title', ''),
+                                           date=meta.get('date', ''), before=before)
+                except Exception:
+                    pass          # 清单只是加速, 失败不影响下载
     finally:
         with _lock:
             _runtime.pop(task_id, None)
         _maybe_schedule()
+
+
+def _should_abort(task_id):
+    """任务已被暂停/删除 -> 不再重试(免得用户点了暂停还接着重下)."""
+    with _lock:
+        rt = _runtime.get(task_id)
+        return rt is None or bool(rt.get('pause_requested'))
 
 
 def _set_proc(task_id, proc):

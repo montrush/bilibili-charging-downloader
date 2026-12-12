@@ -3,7 +3,7 @@
 
 用 bili_login.py 登录获取cookie后, 用BBDown + cookie下载充电视频完整版.
 合集下载: B站API取ugc_season全部episode aid, 逐个下载(BBDown 1.6.3不认合集URL).
-文件名格式: <标题>_<发布日期_时间>.mp4
+文件名格式: <发布日期_时间>_<标题>.mp4
 
 用法:
   python bili_download.py <链接>                    # 下载(合集自动全下)
@@ -23,7 +23,8 @@ BBDOWN = os.path.join(PROJ, 'BBDown.exe')
 DEFAULT_COOKIE = os.path.join(PROJ, 'bili_cookie.txt')
 DOWNLOADS = os.path.join(PROJ, 'downloads')
 HEADERS = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
-FILE_PATTERN = '<videoTitle>_<videoDate>'  # 文件名带发布日期
+# ⭐文件名: 时间在前, 标题在后 — 资源管理器按名称排序即发布顺序
+FILE_PATTERN = '<videoDate>_<videoTitle>'
 
 
 def resolve_url(url):
@@ -161,7 +162,7 @@ def main():
         eps = extract_collection_episodes(ugc_season)
         print(f"\n合集: {ugc_season.get('title')} 共 {len(eps)} 集")
         print(f"下载到: {DOWNLOADS}")
-        print(f"文件名: <标题>_<发布日期>.mp4\n")
+        print(f"文件名: <发布日期_时间>_<标题>.mp4\n")
         done_file = os.path.join(PROJ, 'download_done.txt')
         done = set()
         if os.path.exists(done_file):
