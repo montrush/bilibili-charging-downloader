@@ -46,6 +46,32 @@ def parse_collection(req: ParseRequest):
     return {'ok': False, 'error': '该视频不属于任何合集'}
 
 
+class ChargingRequest(BaseModel):
+    aids: list[str]
+
+
+@router.post('/parse/charging')
+def parse_charging(req: ChargingRequest):
+    """批量识别"是否充电专属视频" -> {aid: true/false}.
+
+    ⭐"仅下载充电专属视频"筛选用:
+    - 空间投稿列表自带 is_charging_arc, 前端不会再来问
+    - 合集/空间合集接口没有该字段, 前端勾上"仅充电视频"时按需补查(并发4)
+    查不到的 aid 不出现在返回里 = 未知, 前端不误判成非充电
+    """
+    aids = [str(a) for a in (req.aids or []) if a]
+    if not aids:
+        return {'ok': False, 'error': '没有要检查的视频'}
+    if len(aids) > 500:
+        return {'ok': False, 'error': f'一次最多检查500个, 当前 {len(aids)} 个'}
+    cookie = bili_auth.get_cookie_str()
+    flags = bili_dl.fetch_charging_flags(aids, cookie)
+    if not flags:
+        return {'ok': False, 'error': '查询充电标记失败(接口限流或未登录), 请稍后重试'}
+    return {'ok': True, 'data': flags,
+            'message': f'已检查 {len(aids)} 个视频, 其中充电专属 {sum(1 for v in flags.values() if v)} 个'}
+
+
 @router.post('/parse/space')
 def parse_space(req: ParseRequest):
     """按UP主下载: space.bilibili.com/{mid}/upload/video -> 全部投稿(默认全选, 前端可取消勾选).

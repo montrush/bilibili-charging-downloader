@@ -78,3 +78,4 @@ build/
 download_tasks.json
 download_settings.json
 .bili_dl_task.json
+.bili_dl_index.json   # 去重索引清单(下载目录里, 记录 aid->文件名)

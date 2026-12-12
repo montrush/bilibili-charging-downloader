@@ -20,6 +20,31 @@ export function TaskItem({ t, onAction }: { t: DlTask; onAction: () => void }) {
   const meta = STATUS_META[t.status]
   const percent = t.total ? Math.round((t.done / t.total) * 100) : 0
   const failN = t.failed.length
+  const skipN = t.skipped || 0
+  const skipDetail = t.skip_details || []
+  const skipExists = skipDetail.filter(s => s.reason === 'exists').length
+  const skipCharging = skipDetail.filter(s => s.reason === 'not_charging').length
+
+  // ⭐跳过 ≠ 失败. 进度条只有真失败才变红, 全部处理完(含跳过)是绿色完成态.
+  const barStatus = t.status === 'running' ? 'active'
+    : failN > 0 && t.status === 'done' ? 'exception' : undefined
+
+  const skipTip = (
+    <div style={{ fontSize: 12 }}>
+      已跳过 {skipN} 个(不算失败)
+      {skipExists > 0 && <div>· 目录里已有同一个视频: {skipExists}</div>}
+      {skipCharging > 0 && <div>· 不是充电专属视频: {skipCharging}</div>}
+    </div>
+  )
+  const failTip = (
+    <div style={{ fontSize: 12, maxWidth: 420 }}>
+      {t.failed.slice(0, 5).map(f => (
+        <div key={f.aid} style={{ wordBreak: 'break-all', marginBottom: 2 }}>{f.aid}: {f.error}</div>
+      ))}
+      {failN > 5 && <div>…共 {failN} 个</div>}
+      <div style={{ marginTop: 4 }}>再点一次「下载」只会补失败的, 已下载的会自动跳过</div>
+    </div>
+  )
 
   const act = async (fn: () => Promise<{ ok: boolean; error?: string }>) => {
     setBusy(true)
@@ -35,7 +60,10 @@ export function TaskItem({ t, onAction }: { t: DlTask; onAction: () => void }) {
   return (
     <div className="glass-card" style={{ padding: '12px 16px', marginBottom: 12 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-        <Tag color={meta.color} style={{ marginInlineEnd: 0 }}>{meta.label}</Tag>
+        {/* 全部处理完但有真失败 -> 别再说"已完成", 用"部分失败" */ }
+        <Tag color={t.status === 'done' && failN > 0 ? 'error' : meta.color} style={{ marginInlineEnd: 0 }}>
+          {t.status === 'done' && failN > 0 ? '部分失败' : meta.label}
+        </Tag>
         <Text strong ellipsis style={{ flex: 1 }} title={t.title}>{t.title || t.path}</Text>
         <Space size={4}>
           {t.status === 'running' && (
@@ -62,11 +90,25 @@ export function TaskItem({ t, onAction }: { t: DlTask; onAction: () => void }) {
         </Space>
       </div>
       <Progress percent={percent} size="small"
-        status={t.status === 'running' ? 'active' : failN && t.status === 'done' ? 'exception' : undefined}
+        status={barStatus}
         format={() => `${t.done}/${t.total}`} />
       <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 2 }}>
         <Text type="secondary" style={{ fontSize: 12 }} ellipsis title={t.path}>{t.path}</Text>
-        {failN > 0 && <Text type="danger" style={{ fontSize: 12, flexShrink: 0, marginLeft: 8 }}>失败 {failN}</Text>}
+        <Space size={8} style={{ flexShrink: 0, marginLeft: 8 }}>
+          {t.only_charging && <Tag color="gold" style={{ marginInlineEnd: 0 }}>仅充电</Tag>}
+          {skipN > 0 && (
+            <Tooltip title={skipTip}>
+              <Text style={{ fontSize: 12, color: '#52c41a', fontWeight: 500, cursor: 'help' }}>
+                已跳过 {skipN}
+              </Text>
+            </Tooltip>
+          )}
+          {failN > 0 && (
+            <Tooltip title={failTip}>
+              <Text type="danger" style={{ fontSize: 12, cursor: 'help' }}>失败 {failN}</Text>
+            </Tooltip>
+          )}
+        </Space>
       </div>
     </div>
   )
